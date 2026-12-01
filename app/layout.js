@@ -1,3 +1,4 @@
+import Script from "next/script";
 import "../src/index.css";
 import Navbar from "../src/Navbar";
 import Footer from "../src/footer/footer";
@@ -14,6 +15,8 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }) {
+  const leadTrackerUrl = (process.env.NEXT_PUBLIC_LEADTRACKER_URL || "").replace(/\/+$/, "");
+
   return (
     <html lang="en">
       <body>
@@ -22,6 +25,13 @@ export default function RootLayout({ children }) {
         <ScrollToTop />
         {children}
         <Footer />
+        {leadTrackerUrl ? (
+          <Script
+            src={`${leadTrackerUrl}/track.js`}
+            data-api={`${leadTrackerUrl}/api/track`}
+            strategy="afterInteractive"
+          />
+        ) : null}
       </body>
     </html>
   );
