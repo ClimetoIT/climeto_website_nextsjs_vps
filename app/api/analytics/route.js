@@ -3,21 +3,18 @@ import { NextResponse } from "next/server";
 import connectMongoDB from "../../../backend/db";
 import { sendPageViewed } from "../../../backend/openaiAds";
 import VisitSession from "../../../backend/models/VisitSession";
+import {
+  clientIpFromRequest,
+  lookupIpLite,
+  saveVisitorCompanyLog,
+} from "../../../backend/ipinfoLite";
+import VisitorCompanyLog from "../../../backend/models/VisitorCompanyLog";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const MAX_DURATION_MS = 2 * 60 * 60 * 1000;
 const MAX_PAGES = 100;
-
-function clientIp(request) {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0].trim();
-    if (first) return first.slice(0, 64);
-  }
-  const realIp = request.headers.get("x-real-ip");
-  if (realIp) return realIp.trim().slice(0, 64);
-  if (request.ip) return String(request.ip).slice(0, 64);
-  return "unknown";
-}
 
 function authorized(request) {
   const secret = process.env.ANALYTICS_SECRET || "";
@@ -71,7 +68,7 @@ export async function POST(request) {
 
     await connectMongoDB();
 
-    const ip = clientIp(request);
+    const ip = clientIpFromRequest(request);
     let session = await VisitSession.findOne({ sessionId });
     if (!session) {
       session = new VisitSession({
@@ -84,8 +81,41 @@ export async function POST(request) {
       });
     }
 
+    const previousIp = session.ip;
     session.ip = ip;
     session.lastSeenAt = new Date();
+
+    if (pageView) {
+      const company =
+        session.orgName && previousIp === ip
+          ? {
+              asn: session.asn,
+              orgName: session.orgName,
+              domain: session.domain,
+              country: session.country,
+              countryCode: session.countryCode,
+            }
+          : await lookupIpLite(ip);
+      if (company) {
+        session.asn = company.asn;
+        session.orgName = company.orgName;
+        session.domain = company.domain;
+        session.country = company.country;
+        session.countryCode = company.countryCode;
+      }
+      await saveVisitorCompanyLog({
+        sessionId,
+        ip,
+        path,
+        info: company || {
+          asn: session.asn,
+          orgName: session.orgName,
+          domain: session.domain,
+          country: session.country,
+          countryCode: session.countryCode,
+        },
+      });
+    }
     session.totalDurationMs += durationMs;
 
     let page = session.pages.find((item) => item.path === path);
@@ -120,13 +150,18 @@ export async function GET(request) {
     const limit = Math.max(1, Math.min(Number(searchParams.get("limit")) || 50, 200));
 
     await connectMongoDB();
-    const sessions = await VisitSession.find()
-      .sort({ lastSeenAt: -1 })
-      .limit(limit)
-      .lean();
+    const [sessions, companyLogs] = await Promise.all([
+      VisitSession.find().sort({ lastSeenAt: -1 }).limit(limit).lean(),
+      VisitorCompanyLog.find().sort({ timestamp: -1 }).limit(limit).lean(),
+    ]);
 
     const visits = sessions.map((session) => ({
       ip: session.ip,
+      asn: session.asn || "",
+      orgName: session.orgName || "",
+      domain: session.domain || "",
+      country: session.country || "",
+      countryCode: session.countryCode || "",
       pageCount: session.pageCount,
       totalDurationMs: session.totalDurationMs,
       timeSpent: formatDuration(session.totalDurationMs),
@@ -140,7 +175,18 @@ export async function GET(request) {
       lastSeenAt: session.lastSeenAt,
     }));
 
-    return NextResponse.json({ visits });
+    const companies = companyLogs.map((row) => ({
+      timestamp: row.timestamp,
+      ip: row.ip,
+      path: row.path,
+      asn: row.asn || "",
+      orgName: row.orgName || "",
+      domain: row.domain || "",
+      country: row.country || "",
+      countryCode: row.countryCode || "",
+    }));
+
+    return NextResponse.json({ visits, companies });
   } catch (error) {
     console.error("GET /api/analytics error:", error);
     return NextResponse.json({ message: "Failed to fetch visits" }, { status: 500 });
