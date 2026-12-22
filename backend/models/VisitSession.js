@@ -13,6 +13,11 @@ const visitSessionSchema = new Schema(
   {
     sessionId: { type: String, required: true, unique: true, index: true },
     ip: { type: String, required: true },
+    asn: { type: String, default: "" },
+    orgName: { type: String, default: "" },
+    domain: { type: String, default: "" },
+    country: { type: String, default: "" },
+    countryCode: { type: String, default: "" },
     pages: { type: [pageSchema], default: [] },
     pageCount: { type: Number, default: 0 },
     totalDurationMs: { type: Number, default: 0 },
